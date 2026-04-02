@@ -32,8 +32,10 @@ pytestmark = [
 
 
 @pytest.fixture
-def bridge():
-    return UcpBridge(MERCHANT_URL)
+async def bridge():
+    b = UcpBridge(MERCHANT_URL)
+    yield b
+    await b.close()
 
 
 def fresh_meta() -> dict:

@@ -9,7 +9,6 @@ import argparse
 import asyncio
 import json
 import sys
-from typing import TYPE_CHECKING
 
 from .bridge import UcpBridge
 
@@ -208,7 +207,7 @@ async def run(merchant_url: str):
     bridge = UcpBridge(merchant_url)
 
     # Wrap stdin as async StreamReader
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     transport, _ = await loop.connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
@@ -230,7 +229,7 @@ async def run(merchant_url: str):
                     except ValueError:
                         sys.stderr.write(f"Invalid Content-Length: {stripped}\n")
                         continue
-                    if content_length > _MAX_CONTENT_LENGTH:
+                    if content_length < 0 or content_length > _MAX_CONTENT_LENGTH:
                         sys.stderr.write(
                             f"Content-Length {content_length} exceeds max {_MAX_CONTENT_LENGTH}\n"
                         )

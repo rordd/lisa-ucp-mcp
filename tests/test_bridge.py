@@ -42,6 +42,10 @@ class TestHeaders:
         assert "UCP-Agent" in headers
         assert "Idempotency-Key" in headers
 
+    def test_meta_ucp_agent_as_string(self, bridge):
+        headers = bridge._headers({"ucp-agent": "not-a-dict"})
+        assert 'profile="https://agent.example/profile"' in headers["UCP-Agent"]
+
 
 class TestDiscover:
     """GET /.well-known/ucp"""
@@ -240,13 +244,10 @@ class TestPathTraversal:
         with pytest.raises(ValueError, match="Invalid resource ID"):
             await bridge.get_checkout({}, "")
 
-    @pytest.mark.asyncio
-    async def test_allows_valid_uuid(self, bridge):
-        # Should not raise — just validates the ID format
+    def test_allows_valid_uuid(self, bridge):
         from src.bridge import UcpBridge
         UcpBridge._validate_id("550e8400-e29b-41d4-a716-446655440000")
 
-    @pytest.mark.asyncio
-    async def test_allows_alphanumeric_with_hyphens(self, bridge):
+    def test_allows_alphanumeric_with_hyphens(self, bridge):
         from src.bridge import UcpBridge
         UcpBridge._validate_id("session-123_abc")
