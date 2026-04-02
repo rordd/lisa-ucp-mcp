@@ -109,16 +109,16 @@ TOOLS = [
 def _send(msg: dict):
     """Write a JSON-RPC message to stdout with Content-Length header."""
     out = json.dumps(msg)
-    sys.stdout.write(f"Content-Length: {len(out)}\r\n\r\n{out}")
+    sys.stdout.write(f"Content-Length: {len(out.encode('utf-8'))}\r\n\r\n{out}")
     sys.stdout.flush()
 
 
-def _respond(id, result):
-    _send({"jsonrpc": "2.0", "id": id, "result": result})
+def _respond(msg_id, result):
+    _send({"jsonrpc": "2.0", "id": msg_id, "result": result})
 
 
-def _error(id, code, message):
-    _send({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+def _error(msg_id, code, message):
+    _send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}})
 
 
 async def _handle_tool_call(bridge: UcpBridge, name: str, args: dict) -> dict:
@@ -144,11 +144,11 @@ async def _handle_tool_call(bridge: UcpBridge, name: str, args: dict) -> dict:
 async def _handle_request(bridge: UcpBridge, req: dict):
     """Handle a single JSON-RPC request."""
     method = req.get("method")
-    id = req.get("id")
+    msg_id = req.get("id")
     params = req.get("params", {})
 
     if method == "initialize":
-        _respond(id, {
+        _respond(msg_id, {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {
@@ -159,54 +159,102 @@ async def _handle_request(bridge: UcpBridge, req: dict):
     elif method == "notifications/initialized":
         pass  # no response
     elif method == "tools/list":
-        _respond(id, {"tools": TOOLS})
+        _respond(msg_id, {"tools": TOOLS})
     elif method == "tools/call":
         name = params.get("name")
         args = params.get("arguments", {})
         try:
             result = await _handle_tool_call(bridge, name, args)
-            _respond(id, {
+            _respond(msg_id, {
                 "content": [
                     {"type": "text", "text": json.dumps(result, ensure_ascii=False)}
                 ]
             })
         except Exception as e:
-            _respond(id, {
+            _respond(msg_id, {
                 "content": [{"type": "text", "text": f"Error: {e}"}],
                 "isError": True,
             })
     elif method == "ping":
-        _respond(id, {})
+        _respond(msg_id, {})
     else:
-        if id is not None:
-            _error(id, -32601, f"Method not found: {method}")
+        if msg_id is not None:
+            _error(msg_id, -32601, f"Method not found: {method}")
+
+
+_MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 10MB
+
+
+async def _read_line(reader: asyncio.StreamReader) -> str:
+    """Read a line from async stdin, return as string."""
+    data = await reader.readline()
+    return data.decode("utf-8")
+
+
+async def _read_exact(reader: asyncio.StreamReader, n: int) -> str:
+    """Read exactly n bytes from async stdin (robust, handles short reads)."""
+    buf = b""
+    while len(buf) < n:
+        chunk = await reader.read(n - len(buf))
+        if not chunk:
+            raise EOFError("stdin closed mid-message")
+        buf += chunk
+    return buf.decode("utf-8")
 
 
 async def run(merchant_url: str):
-    """Main loop — read JSON-RPC from stdin, dispatch to bridge."""
+    """Main loop — read JSON-RPC from async stdin, dispatch to bridge."""
     bridge = UcpBridge(merchant_url)
+
+    # Wrap stdin as async StreamReader
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    transport, _ = await loop.connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
+    )
+
     content_length = None
 
-    while True:
-        line = sys.stdin.readline()
-        if not line:
-            break
+    try:
+        while True:
+            line = await _read_line(reader)
+            if not line:
+                break
 
-        if content_length is None:
-            stripped = line.strip()
-            if stripped.startswith("Content-Length:"):
-                content_length = int(stripped.split(":")[1].strip())
-            continue
+            if content_length is None:
+                stripped = line.strip()
+                if stripped.lower().startswith("content-length:"):
+                    try:
+                        content_length = int(stripped.split(":", 1)[1].strip())
+                    except ValueError:
+                        sys.stderr.write(f"Invalid Content-Length: {stripped}\n")
+                        continue
+                    if content_length < 0 or content_length > _MAX_CONTENT_LENGTH:
+                        sys.stderr.write(
+                            f"Content-Length {content_length} exceeds max {_MAX_CONTENT_LENGTH}\n"
+                        )
+                        content_length = None
+                        continue
+                continue
 
-        if line.strip() == "":
-            body = sys.stdin.read(content_length)
-            content_length = None
-            try:
-                req = json.loads(body)
-                await _handle_request(bridge, req)
-            except json.JSONDecodeError as e:
-                sys.stderr.write(f"JSON parse error: {e}\n")
-            continue
+            if line.strip() == "":
+                try:
+                    body = await _read_exact(reader, content_length)
+                except EOFError as e:
+                    sys.stderr.write(f"Read error: {e}\n")
+                    break
+                content_length = None
+                try:
+                    req = json.loads(body)
+                    await _handle_request(bridge, req)
+                except json.JSONDecodeError as e:
+                    sys.stderr.write(f"JSON parse error: {e}\n")
+                except Exception as e:
+                    sys.stderr.write(f"Request handler error: {e}\n")
+                continue
+    finally:
+        transport.close()
+        await bridge.close()
 
 
 def main():

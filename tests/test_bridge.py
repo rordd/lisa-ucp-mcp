@@ -1,8 +1,9 @@
 """Unit tests for UcpBridge — mock HTTP, no server needed."""
 
 import uuid
-from unittest.mock import AsyncMock, patch, MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from src.bridge import UcpBridge
@@ -41,6 +42,10 @@ class TestHeaders:
         assert "UCP-Agent" in headers
         assert "Idempotency-Key" in headers
 
+    def test_meta_ucp_agent_as_string(self, bridge):
+        headers = bridge._headers({"ucp-agent": "not-a-dict"})
+        assert 'profile="https://agent.example/profile"' in headers["UCP-Agent"]
+
 
 class TestDiscover:
     """GET /.well-known/ucp"""
@@ -51,19 +56,17 @@ class TestDiscover:
         mock_resp.json.return_value = {"ucp": {"version": "2026-01-11"}}
         mock_resp.raise_for_status = MagicMock()
 
-        with patch("src.bridge.httpx.AsyncClient") as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.get.return_value = mock_resp
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_client.get.return_value = mock_resp
+        mock_client.is_closed = False
+        bridge._client = mock_client
 
-            result = await bridge.discover()
+        result = await bridge.discover()
 
-            mock_client.get.assert_called_once()
-            url = mock_client.get.call_args[0][0]
-            assert url == "http://merchant.test:8182/.well-known/ucp"
-            assert result["ucp"]["version"] == "2026-01-11"
+        mock_client.get.assert_called_once()
+        url = mock_client.get.call_args[0][0]
+        assert url == "/.well-known/ucp"
+        assert result["ucp"]["version"] == "2026-01-11"
 
 
 class TestCreateCheckout:
@@ -82,21 +85,39 @@ class TestCreateCheckout:
         mock_resp.json.return_value = {"id": "session-1", "status": "ready_for_complete"}
         mock_resp.raise_for_status = MagicMock()
 
-        with patch("src.bridge.httpx.AsyncClient") as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.post.return_value = mock_resp
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_client.post.return_value = mock_resp
+        mock_client.is_closed = False
+        bridge._client = mock_client
 
-            result = await bridge.create_checkout(meta, checkout)
+        result = await bridge.create_checkout(meta, checkout)
 
-            mock_client.post.assert_called_once()
-            call_args = mock_client.post.call_args
-            assert call_args[0][0] == "http://merchant.test:8182/checkout-sessions"
-            assert call_args[1]["json"] == checkout
-            # Verify headers have UCP-Agent
-            assert "UCP-Agent" in call_args[1]["headers"]
+        mock_client.post.assert_called_once()
+        call_args = mock_client.post.call_args
+        assert call_args[0][0] == "/checkout-sessions"
+        assert call_args[1]["json"] == checkout
+        assert "UCP-Agent" in call_args[1]["headers"]
+
+
+class TestGetCheckout:
+    """GET /checkout-sessions/{id}"""
+
+    @pytest.mark.asyncio
+    async def test_get_checkout_by_id(self, bridge):
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"id": "session-1", "status": "ready_for_complete"}
+        mock_resp.raise_for_status = MagicMock()
+
+        mock_client = AsyncMock()
+        mock_client.get.return_value = mock_resp
+        mock_client.is_closed = False
+        bridge._client = mock_client
+
+        result = await bridge.get_checkout({}, "session-1")
+
+        mock_client.get.assert_called_once()
+        assert "/checkout-sessions/session-1" in mock_client.get.call_args[0][0]
+        assert result["id"] == "session-1"
 
 
 class TestUpdateCheckout:
@@ -116,21 +137,17 @@ class TestUpdateCheckout:
         mock_resp.json.return_value = {"id": "session-1"}
         mock_resp.raise_for_status = MagicMock()
 
-        with patch("src.bridge.httpx.AsyncClient") as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.put.return_value = mock_resp
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_client.put.return_value = mock_resp
+        mock_client.is_closed = False
+        bridge._client = mock_client
 
-            await bridge.update_checkout(meta, "session-1", checkout)
+        await bridge.update_checkout(meta, "session-1", checkout)
 
-            call_args = mock_client.put.call_args
-            # ID in URL path
-            assert call_args[0][0] == "http://merchant.test:8182/checkout-sessions/session-1"
-            # Full checkout object as body (including id)
-            assert call_args[1]["json"]["id"] == "session-1"
-            assert len(call_args[1]["json"]["line_items"]) == 1
+        call_args = mock_client.put.call_args
+        assert call_args[0][0] == "/checkout-sessions/session-1"
+        assert call_args[1]["json"]["id"] == "session-1"
+        assert len(call_args[1]["json"]["line_items"]) == 1
 
 
 class TestCompleteCheckout:
@@ -139,7 +156,7 @@ class TestCompleteCheckout:
     @pytest.mark.asyncio
     async def test_complete_sends_payment_data(self, bridge):
         meta = {"idempotency-key": "idem-123"}
-        checkout = {
+        payment_body = {
             "payment_data": {
                 "id": "instr_1",
                 "handler_id": "shop_pay",
@@ -153,23 +170,19 @@ class TestCompleteCheckout:
         mock_resp.json.return_value = {"status": "completed", "order": {"id": "ord-1"}}
         mock_resp.raise_for_status = MagicMock()
 
-        with patch("src.bridge.httpx.AsyncClient") as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.post.return_value = mock_resp
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_client.post.return_value = mock_resp
+        mock_client.is_closed = False
+        bridge._client = mock_client
 
-            result = await bridge.complete_checkout(meta, "session-1", checkout)
+        result = await bridge.complete_checkout(meta, "session-1", payment_body)
 
-            call_args = mock_client.post.call_args
-            # URL: /checkout-sessions/{id}/complete
-            assert "/session-1/complete" in call_args[0][0]
-            # Body contains payment_data, NOT a checkout object
-            body = call_args[1]["json"]
-            assert "payment_data" in body
-            assert body["payment_data"]["handler_id"] == "shop_pay"
-            assert result["status"] == "completed"
+        call_args = mock_client.post.call_args
+        assert "/session-1/complete" in call_args[0][0]
+        body = call_args[1]["json"]
+        assert "payment_data" in body
+        assert body["payment_data"]["handler_id"] == "shop_pay"
+        assert result["status"] == "completed"
 
 
 class TestCancelCheckout:
@@ -183,16 +196,58 @@ class TestCancelCheckout:
         mock_resp.json.return_value = {"status": "canceled"}
         mock_resp.raise_for_status = MagicMock()
 
-        with patch("src.bridge.httpx.AsyncClient") as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.post.return_value = mock_resp
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client_cls.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_client.post.return_value = mock_resp
+        mock_client.is_closed = False
+        bridge._client = mock_client
 
-            await bridge.cancel_checkout(meta, "session-1")
+        await bridge.cancel_checkout(meta, "session-1")
 
-            # Must be POST, not DELETE
-            mock_client.post.assert_called_once()
-            mock_client.delete = AsyncMock()  # should NOT have been called
-            assert "/session-1/cancel" in mock_client.post.call_args[0][0]
+        mock_client.post.assert_called_once()
+        assert "/session-1/cancel" in mock_client.post.call_args[0][0]
+
+
+class TestErrorHandling:
+    """Error paths."""
+
+    @pytest.mark.asyncio
+    async def test_http_error_propagates(self, bridge):
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "404", request=MagicMock(), response=MagicMock()
+        )
+
+        mock_client = AsyncMock()
+        mock_client.get.return_value = mock_resp
+        mock_client.is_closed = False
+        bridge._client = mock_client
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await bridge.get_checkout({}, "nonexistent")
+
+
+class TestPathTraversal:
+    """Prevent SSRF via malicious checkout IDs."""
+
+    @pytest.mark.asyncio
+    async def test_rejects_path_traversal(self, bridge):
+        with pytest.raises(ValueError, match="Invalid resource ID"):
+            await bridge.get_checkout({}, "../../admin/delete")
+
+    @pytest.mark.asyncio
+    async def test_rejects_slashes(self, bridge):
+        with pytest.raises(ValueError, match="Invalid resource ID"):
+            await bridge.get_checkout({}, "session/../../etc/passwd")
+
+    @pytest.mark.asyncio
+    async def test_rejects_empty(self, bridge):
+        with pytest.raises(ValueError, match="Invalid resource ID"):
+            await bridge.get_checkout({}, "")
+
+    def test_allows_valid_uuid(self, bridge):
+        from src.bridge import UcpBridge
+        UcpBridge._validate_id("550e8400-e29b-41d4-a716-446655440000")
+
+    def test_allows_alphanumeric_with_hyphens(self, bridge):
+        from src.bridge import UcpBridge
+        UcpBridge._validate_id("session-123_abc")

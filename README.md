@@ -15,6 +15,7 @@ Lisa (LLM) → MCP tools/call → lisa-ucp-mcp → REST API → UCP Merchant Ser
 
 | Tool | Description |
 |------|-------------|
+| `discover` | Discover merchant capabilities via `/.well-known/ucp` |
 | `create_checkout` | Create a new checkout session |
 | `get_checkout` | Get checkout session by ID |
 | `update_checkout` | Update checkout (full replace) |
@@ -29,9 +30,9 @@ cd ~/project/lisa-ucp-samples/rest/python/server
 uv run server.py --products_db_path=/tmp/ucp_test/products.db \
   --transactions_db_path=/tmp/ucp_test/transactions.db --port=8182
 
-# 2. Run MCP bridge test
+# 2. Run tests
 cd ~/project/lisa-ucp-mcp
-uv run test_happy_path.py
+uv run pytest tests/ -v
 ```
 
 ## Related Repos
