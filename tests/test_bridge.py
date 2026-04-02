@@ -220,3 +220,33 @@ class TestErrorHandling:
 
         with pytest.raises(httpx.HTTPStatusError):
             await bridge.get_checkout({}, "nonexistent")
+
+
+class TestPathTraversal:
+    """Prevent SSRF via malicious checkout IDs."""
+
+    @pytest.mark.asyncio
+    async def test_rejects_path_traversal(self, bridge):
+        with pytest.raises(ValueError, match="Invalid resource ID"):
+            await bridge.get_checkout({}, "../../admin/delete")
+
+    @pytest.mark.asyncio
+    async def test_rejects_slashes(self, bridge):
+        with pytest.raises(ValueError, match="Invalid resource ID"):
+            await bridge.get_checkout({}, "session/../../etc/passwd")
+
+    @pytest.mark.asyncio
+    async def test_rejects_empty(self, bridge):
+        with pytest.raises(ValueError, match="Invalid resource ID"):
+            await bridge.get_checkout({}, "")
+
+    @pytest.mark.asyncio
+    async def test_allows_valid_uuid(self, bridge):
+        # Should not raise — just validates the ID format
+        from src.bridge import UcpBridge
+        UcpBridge._validate_id("550e8400-e29b-41d4-a716-446655440000")
+
+    @pytest.mark.asyncio
+    async def test_allows_alphanumeric_with_hyphens(self, bridge):
+        from src.bridge import UcpBridge
+        UcpBridge._validate_id("session-123_abc")

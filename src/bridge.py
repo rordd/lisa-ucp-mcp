@@ -4,9 +4,12 @@ Converts MCP tool call params into UCP REST API calls.
 No SDK dependency. Pure dict pass-through.
 """
 
+import re
 import uuid
 
 import httpx
+
+_CHECKOUT_ID_RE = re.compile(r"^[a-zA-Z0-9\-_]+$")
 
 
 class UcpBridge:
@@ -16,9 +19,19 @@ class UcpBridge:
         self.merchant_url = merchant_url.rstrip("/")
         self._client: httpx.AsyncClient | None = None
 
+    @staticmethod
+    def _validate_id(resource_id: str) -> str:
+        """Reject path traversal / injection in resource IDs."""
+        if not _CHECKOUT_ID_RE.match(resource_id):
+            raise ValueError(f"Invalid resource ID: {resource_id!r}")
+        return resource_id
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(base_url=self.merchant_url)
+            self._client = httpx.AsyncClient(
+                base_url=self.merchant_url,
+                timeout=httpx.Timeout(30, connect=5),
+            )
         return self._client
 
     async def close(self):
@@ -60,6 +73,7 @@ class UcpBridge:
 
     async def get_checkout(self, meta: dict, checkout_id: str) -> dict:
         """GET /checkout-sessions/{id}"""
+        self._validate_id(checkout_id)
         client = await self._get_client()
         r = await client.get(
             f"/checkout-sessions/{checkout_id}", headers=self._headers(meta)
@@ -71,6 +85,7 @@ class UcpBridge:
         self, meta: dict, checkout_id: str, checkout: dict
     ) -> dict:
         """PUT /checkout-sessions/{id}"""
+        self._validate_id(checkout_id)
         client = await self._get_client()
         r = await client.put(
             f"/checkout-sessions/{checkout_id}",
@@ -87,6 +102,7 @@ class UcpBridge:
 
         payment_body must contain: {payment_data: {...}, risk_signals: {...}}
         """
+        self._validate_id(checkout_id)
         client = await self._get_client()
         r = await client.post(
             f"/checkout-sessions/{checkout_id}/complete",
@@ -98,6 +114,7 @@ class UcpBridge:
 
     async def cancel_checkout(self, meta: dict, checkout_id: str) -> dict:
         """POST /checkout-sessions/{id}/cancel (NOT DELETE)"""
+        self._validate_id(checkout_id)
         client = await self._get_client()
         r = await client.post(
             f"/checkout-sessions/{checkout_id}/cancel",

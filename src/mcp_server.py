@@ -134,7 +134,7 @@ async def _handle_tool_call(bridge: UcpBridge, name: str, args: dict) -> dict:
     elif name == "update_checkout":
         return await bridge.update_checkout(meta, args["id"], args["checkout"])
     elif name == "complete_checkout":
-        return await bridge.complete_checkout(meta, args["id"], args.get("checkout", args))
+        return await bridge.complete_checkout(meta, args["id"], args["checkout"])
     elif name == "cancel_checkout":
         return await bridge.cancel_checkout(meta, args["id"])
     else:
@@ -182,6 +182,9 @@ async def _handle_request(bridge: UcpBridge, req: dict):
             _error(msg_id, -32601, f"Method not found: {method}")
 
 
+_MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 10MB
+
+
 async def run(merchant_url: str):
     """Main loop — read JSON-RPC from stdin, dispatch to bridge."""
     bridge = UcpBridge(merchant_url)
@@ -195,8 +198,18 @@ async def run(merchant_url: str):
 
             if content_length is None:
                 stripped = line.strip()
-                if stripped.startswith("Content-Length:"):
-                    content_length = int(stripped.split(":")[1].strip())
+                if stripped.lower().startswith("content-length:"):
+                    try:
+                        content_length = int(stripped.split(":", 1)[1].strip())
+                    except ValueError:
+                        sys.stderr.write(f"Invalid Content-Length: {stripped}\n")
+                        continue
+                    if content_length > _MAX_CONTENT_LENGTH:
+                        sys.stderr.write(
+                            f"Content-Length {content_length} exceeds max {_MAX_CONTENT_LENGTH}\n"
+                        )
+                        content_length = None
+                        continue
                 continue
 
             if line.strip() == "":
@@ -207,6 +220,8 @@ async def run(merchant_url: str):
                     await _handle_request(bridge, req)
                 except json.JSONDecodeError as e:
                     sys.stderr.write(f"JSON parse error: {e}\n")
+                except Exception as e:
+                    sys.stderr.write(f"Request handler error: {e}\n")
                 continue
     finally:
         await bridge.close()
