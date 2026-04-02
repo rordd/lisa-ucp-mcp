@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import json
 import sys
+from typing import TYPE_CHECKING
 
 from .bridge import UcpBridge
 
@@ -185,14 +186,39 @@ async def _handle_request(bridge: UcpBridge, req: dict):
 _MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 10MB
 
 
+async def _read_line(reader: asyncio.StreamReader) -> str:
+    """Read a line from async stdin, return as string."""
+    data = await reader.readline()
+    return data.decode("utf-8")
+
+
+async def _read_exact(reader: asyncio.StreamReader, n: int) -> str:
+    """Read exactly n bytes from async stdin (robust, handles short reads)."""
+    buf = b""
+    while len(buf) < n:
+        chunk = await reader.read(n - len(buf))
+        if not chunk:
+            raise EOFError("stdin closed mid-message")
+        buf += chunk
+    return buf.decode("utf-8")
+
+
 async def run(merchant_url: str):
-    """Main loop — read JSON-RPC from stdin, dispatch to bridge."""
+    """Main loop — read JSON-RPC from async stdin, dispatch to bridge."""
     bridge = UcpBridge(merchant_url)
+
+    # Wrap stdin as async StreamReader
+    loop = asyncio.get_event_loop()
+    reader = asyncio.StreamReader()
+    transport, _ = await loop.connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
+    )
+
     content_length = None
 
     try:
         while True:
-            line = sys.stdin.readline()
+            line = await _read_line(reader)
             if not line:
                 break
 
@@ -213,7 +239,11 @@ async def run(merchant_url: str):
                 continue
 
             if line.strip() == "":
-                body = sys.stdin.read(content_length)
+                try:
+                    body = await _read_exact(reader, content_length)
+                except EOFError as e:
+                    sys.stderr.write(f"Read error: {e}\n")
+                    break
                 content_length = None
                 try:
                     req = json.loads(body)
@@ -224,6 +254,7 @@ async def run(merchant_url: str):
                     sys.stderr.write(f"Request handler error: {e}\n")
                 continue
     finally:
+        transport.close()
         await bridge.close()
 
 
