@@ -1,0 +1,19 @@
+[project]
+name = "lisa-ucp-mcp"
+version = "0.1.0"
+description = "UCP MCP Bridge — REST↔MCP transport layer for Lisa AI agent"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.26.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.14.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
